@@ -1,0 +1,176 @@
+"""Virtual keyboard injector using Linux /dev/uinput."""
+
+import os
+import time
+from typing import Dict, List, Optional, Tuple
+
+try:
+    import evdev
+    from evdev import UInput, ecodes as e
+    _EVDEV_AVAILABLE = True
+except ImportError:
+    _EVDEV_AVAILABLE = False
+    e = None
+
+
+class UInputPermissionError(Exception):
+    """Raised when /dev/uinput is inaccessible."""
+    pass
+
+
+# ASCII 字符到 (evdev_keycode, needs_shift) 的映射表
+ASCII_KEY_MAP: Dict[str, Tuple[int, bool]] = {}
+
+if _EVDEV_AVAILABLE:
+    # 基础字母 (a-z, A-Z)
+    for c in "abcdefghijklmnopqrstuvwxyz":
+        code = getattr(e, f"KEY_{c.upper()}")
+        ASCII_KEY_MAP[c] = (code, False)
+        ASCII_KEY_MAP[c.upper()] = (code, True)
+
+    # 数字 (0-9)
+    for c in "0123456789":
+        code = getattr(e, f"KEY_{c}")
+        ASCII_KEY_MAP[c] = (code, False)
+
+    # 常见英文标点与 Shift 上档符号 (标准美式键盘映射)
+    _PUNCT_MAP = [
+        ('`', e.KEY_GRAVE, False), ('~', e.KEY_GRAVE, True),
+        ('!', e.KEY_1, True),      ('@', e.KEY_2, True),
+        ('#', e.KEY_3, True),      ('$', e.KEY_4, True),
+        ('%', e.KEY_5, True),      ('^', e.KEY_6, True),
+        ('&', e.KEY_7, True),      ('*', e.KEY_8, True),
+        ('(', e.KEY_9, True),      (')', e.KEY_0, True),
+        ('-', e.KEY_MINUS, False), ('_', e.KEY_MINUS, True),
+        ('=', e.KEY_EQUAL, False), ('+', e.KEY_EQUAL, True),
+        ('[', e.KEY_LEFTBRACE, False), ('{', e.KEY_LEFTBRACE, True),
+        (']', e.KEY_RIGHTBRACE, False), ('}', e.KEY_RIGHTBRACE, True),
+        ('\\', e.KEY_BACKSLASH, False), ('|', e.KEY_BACKSLASH, True),
+        (';', e.KEY_SEMICOLON, False), (':', e.KEY_SEMICOLON, True),
+        ("'", e.KEY_APOSTROPHE, False), ('"', e.KEY_APOSTROPHE, True),
+        (',', e.KEY_COMMA, False), ('<', e.KEY_COMMA, True),
+        ('.', e.KEY_DOT, False), ('>', e.KEY_DOT, True),
+        ('/', e.KEY_SLASH, False), ('?', e.KEY_SLASH, True),
+        (' ', e.KEY_SPACE, False), ('\t', e.KEY_TAB, False),
+        ('\n', e.KEY_ENTER, False),
+    ]
+
+    for ch, code, shift in _PUNCT_MAP:
+        ASCII_KEY_MAP[ch] = (code, shift)
+
+
+class VirtualKeyboard:
+    """Linux uinput 虚拟键盘控制器。"""
+
+    def __init__(self, name: str = "GNOME-Clipboard-Typer"):
+        if not _EVDEV_AVAILABLE:
+            raise RuntimeError("Python evdev 库未安装。")
+
+        if not os.path.exists("/dev/uinput"):
+            raise RuntimeError("/dev/uinput 设备节点不存在。请检查内核 uinput 模块是否已加载。")
+
+        if not os.access("/dev/uinput", os.W_OK):
+            raise UInputPermissionError(
+                "没有访问 /dev/uinput 的权限。\n"
+                "请将当前用户加入 input 组并配置 udev 规则：\n"
+                "  sudo usermod -aG input $USER\n"
+                "  echo 'KERNEL==\"uinput\", MODE=\"0660\", GROUP=\"input\", TAG+=\"uaccess\"' | sudo tee /etc/udev/rules.d/99-uinput.rules\n"
+                "  sudo udevadm trigger --name-match=uinput"
+            )
+
+        # 收集需要支持的所有按键事件
+        keys = {
+            e.KEY_LEFTCTRL, e.KEY_RIGHTCTRL,
+            e.KEY_LEFTSHIFT, e.KEY_RIGHTSHIFT,
+            e.KEY_LEFTALT, e.KEY_RIGHTALT,
+            e.KEY_V, e.KEY_C, e.KEY_INSERT,
+            e.KEY_ENTER, e.KEY_TAB, e.KEY_SPACE, e.KEY_BACKSPACE,
+            e.KEY_ESC,
+        }
+        for code, _ in ASCII_KEY_MAP.values():
+            keys.add(code)
+
+        cap = {e.EV_KEY: list(keys)}
+        try:
+            self._ui = UInput(cap, name=name, version=0x1)
+        except PermissionError:
+            raise UInputPermissionError("打开 /dev/uinput 权限不足。")
+        except Exception as exc:
+            raise RuntimeError(f"创建虚拟键盘设备失败: {exc}")
+
+        # 给系统少许时间识别新插入的虚拟键盘设备
+        time.sleep(0.1)
+
+    def press_key(self, keycode: int, hold_sec: float = 0.005) -> None:
+        """按下并释放单个按键。"""
+        self._ui.write(e.EV_KEY, keycode, 1)
+        self._ui.syn()
+        if hold_sec > 0:
+            time.sleep(hold_sec)
+        self._ui.write(e.EV_KEY, keycode, 0)
+        self._ui.syn()
+
+    def press_combo(self, keycodes: List[int], hold_sec: float = 0.005) -> None:
+        """顺序按下组合键并逆序释放。"""
+        # 依次按下
+        for k in keycodes:
+            self._ui.write(e.EV_KEY, k, 1)
+        self._ui.syn()
+
+        if hold_sec > 0:
+            time.sleep(hold_sec)
+
+        # 逆序释放
+        for k in reversed(keycodes):
+            self._ui.write(e.EV_KEY, k, 0)
+        self._ui.syn()
+
+    def paste(self, paste_key: str = "ctrl-v", hold_sec: float = 0.005) -> None:
+        """触发系统粘贴快捷键。"""
+        mode = paste_key.lower().strip()
+        if mode in ("ctrl-v", "v"):
+            self.press_combo([e.KEY_LEFTCTRL, e.KEY_V], hold_sec)
+        elif mode in ("shift-insert", "insert"):
+            self.press_combo([e.KEY_LEFTSHIFT, e.KEY_INSERT], hold_sec)
+        elif mode in ("ctrl-shift-v", "terminal"):
+            self.press_combo([e.KEY_LEFTCTRL, e.KEY_LEFTSHIFT, e.KEY_V], hold_sec)
+        else:
+            # 默认 ctrl-v
+            self.press_combo([e.KEY_LEFTCTRL, e.KEY_V], hold_sec)
+
+    def type_ascii_direct(self, char: str, hold_sec: float = 0.005) -> bool:
+        """直接通过硬件按键码敲击 ASCII 字符。若无法映射则返回 False。"""
+        if char not in ASCII_KEY_MAP:
+            return False
+        keycode, needs_shift = ASCII_KEY_MAP[char]
+        if needs_shift:
+            self.press_combo([e.KEY_LEFTSHIFT, keycode], hold_sec)
+        else:
+            self.press_key(keycode, hold_sec)
+        return True
+
+    def press_enter(self) -> None:
+        """按 Enter 换行。"""
+        self.press_key(e.KEY_ENTER)
+
+    def press_tab(self) -> None:
+        """按 Tab。"""
+        self.press_key(e.KEY_TAB)
+
+    def press_space(self) -> None:
+        """按 Space 空格。"""
+        self.press_key(e.KEY_SPACE)
+
+    def close(self) -> None:
+        """关闭虚拟键盘设备。"""
+        try:
+            if self._ui:
+                self._ui.close()
+        except Exception:
+            pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.close()

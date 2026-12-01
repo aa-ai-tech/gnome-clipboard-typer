@@ -1,0 +1,17 @@
+[project]
+name = "gnome-clipboard-typer"
+version = "1.0.0"
+description = "A clipboard typing simulation tool for GNOME (Wayland & X11) supporting Chinese, English, digits, and punctuation."
+authors = [{ name = "potatof" }]
+dependencies = [
+    "evdev>=1.9.0",
+]
+readme = "README.md"
+requires-python = ">=3.10"
+
+[project.scripts]
+gnome-clip-typer = "clip_typer.cli:main"
+
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"

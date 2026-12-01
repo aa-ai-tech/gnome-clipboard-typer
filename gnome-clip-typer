@@ -1,0 +1,10 @@
+#!/bin/bash
+# GNOME Clipboard Typer 启动入口脚本
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+VENV_PYTHON="$SCRIPT_DIR/.venv/bin/python"
+
+if [ -f "$VENV_PYTHON" ]; then
+    PYTHONPATH="$SCRIPT_DIR" exec "$VENV_PYTHON" -m clip_typer.cli "$@"
+else
+    PYTHONPATH="$SCRIPT_DIR" exec python3 -m clip_typer.cli "$@"
+fi
