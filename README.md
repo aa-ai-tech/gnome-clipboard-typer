@@ -32,17 +32,72 @@
    - 解决传统打字工具在中文拼音输入法开启时字母被截获为拼音候选词的问题，所见即所得。
    - 亦可自由切换为原生硬件键码优先模式（`--mode direct`）。
 
-4. **拟真打字效果与速度微调**：
+6. **拟真打字效果与速度微调**：
    - **拟真节奏（Natural Pause）**：在句号、感叹号、问号及段落换行处自动产生逼真的呼吸式停顿，模拟真人打字习惯。
    - **速度调节（Interval & Jitter）**：支持毫秒级打字速度调整与随机时间抖动。
 
-5. **剪贴板保护与自动还原**：
-   - 开始打字前自动备份用户剪贴板，打字完成后（或按 Ctrl+C 中止时）自动恢复原剪贴板内容。
+7. **剪贴板保护与自动还原**：
+   - 开始打字前自动备份用户剪贴板，打字完成后（或按 Esc 中止时）自动恢复原剪贴板内容。
 
-6. **GNOME 桌面深度集成**：
+8. **GNOME 桌面深度集成**：
    - 支持倒计时动态进度条展示；
    - 支持 GNOME 桌面系统气泡通知（`--notify`）；
    - 支持绑定到系统全局快捷键（如 `Super+Alt+V`）。
+
+---
+
+## 📦 安装与环境配置 (Installation)
+
+### 1. 系统依赖安装
+
+工具基于 Linux 内核输入子系统与 GNOME 原生剪贴板通道，推荐通过包管理器安装底层依赖：
+
+```bash
+# Ubuntu / Debian (推荐使用 nala，亦可使用 apt)
+sudo nala install -y xclip python3-gi gir1.2-gtk-3.0
+```
+
+### 2. 配置虚拟键盘与按键监听权限 (免 root 运行)
+
+为了让普通用户权限能够直接访问 `/dev/uinput` 注入按键以及监听物理键盘的 <kbd>Esc</kbd> 紧急打断键，需配置一条 udev 规则：
+
+```bash
+# 1. 将当前用户加入 input 用户组
+sudo usermod -aG input $USER
+
+# 2. 创建 udev 权限规则
+echo 'KERNEL=="uinput", SUBSYSTEM=="misc", MODE="0660", GROUP="input", OPTIONS+="static_node=uinput", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/99-uinput.rules
+echo 'SUBSYSTEM=="input", KERNEL=="event*", MODE="0664"' | sudo tee -a /etc/udev/rules.d/99-uinput.rules
+
+# 3. 重新加载 udev 规则并立即生效
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```
+
+> **提示**：若当前终端会话组权限尚未刷新，可临时执行 `sudo chmod 0666 /dev/uinput` 或重新登录桌面会话。
+
+### 3. 项目安装
+
+可以通过 `uv`（推荐）或标准 Python 虚拟环境安装：
+
+```bash
+# 克隆仓库
+git clone https://github.com/aa-ai-tech/gnome-clipboard-typer.git
+cd gnome-clipboard-typer
+
+# 使用 uv 创建虚拟环境并安装依赖
+uv venv --python /usr/bin/python3 --system-site-packages .venv
+uv pip install --python .venv/bin/python evdev
+
+# 赋予入口脚本可执行权限并创建全局软链接
+chmod +x gnome-clip-typer
+mkdir -p ~/.local/bin
+ln -sf $(pwd)/gnome-clip-typer ~/.local/bin/gnome-clip-typer
+```
+
+安装完成后，在终端运行以下命令验证环境是否全部就绪：
+```bash
+gnome-clip-typer --doctor
+```
 
 ---
 
