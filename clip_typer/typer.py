@@ -1,4 +1,4 @@
-"""Typing simulation engine supporting Chinese, English, digits, and punctuation."""
+"""Typing simulation engine using pure hardware keyboard emulation."""
 
 import random
 import threading
@@ -18,23 +18,26 @@ class TypingEngine:
         interval_ms: float = 35.0,
         jitter_ms: float = 10.0,
         natural_pause: bool = True,
+        mode: str = "hardware",
+        hex_commit: str = "enter",
         paste_key: str = "ctrl-v",
-        mode: str = "smart",
         restore_clipboard: bool = True,
     ):
         """
         :param interval_ms: 字符间基准延迟(毫秒)
         :param jitter_ms: 延迟随机抖动幅度(毫秒)
         :param natural_pause: 是否在标点和段落换行处增加拟真人停顿
-        :param paste_key: 粘贴快捷键 ("ctrl-v", "shift-insert", "ctrl-shift-v")
-        :param mode: 打字模式 ("smart": 智能防输入法混淆模式; "direct": 硬件按键优先模式)
-        :param restore_clipboard: 是否在打字完成后恢复原剪贴板内容
+        :param mode: "hardware" (默认，纯外置物理键盘硬件模拟，零粘贴事件，防作弊防检测); "paste" (微剪贴板粘贴兼容模式)
+        :param hex_commit: 汉字 Unicode Hex 输入提交键 ("enter" 或 "space")
+        :param paste_key: 仅在 paste 模式下使用的粘贴快捷键
+        :param restore_clipboard: paste 模式下打字完成后是否恢复原剪贴板
         """
         self.interval_ms = interval_ms
         self.jitter_ms = jitter_ms
         self.natural_pause = natural_pause
-        self.paste_key = paste_key
         self.mode = mode.lower().strip()
+        self.hex_commit = hex_commit.lower().strip()
+        self.paste_key = paste_key
         self.restore_clipboard = restore_clipboard
 
     def _calculate_delay(self, char: str) -> float:
@@ -58,7 +61,7 @@ class TypingEngine:
         return delay_sec
 
     def _sleep_with_interrupt(self, duration: float, stop_event: Optional[threading.Event]) -> None:
-        """支持打断的等待循环。"""
+        """支持 ESC 键毫秒级打断的等待循环。"""
         end = time.time() + duration
         while time.time() < end:
             if stop_event and stop_event.is_set():
@@ -83,7 +86,8 @@ class TypingEngine:
             return
 
         original_clip = ""
-        if self.restore_clipboard:
+        # 仅在 paste 模式下需要备份剪贴板；hardware 模式完全不触碰剪贴板
+        if self.mode == "paste" and self.restore_clipboard:
             original_clip = read_clipboard()
 
         total = len(text)
@@ -95,26 +99,22 @@ class TypingEngine:
                 if on_progress:
                     on_progress(idx, total, char)
 
-                if self.mode == "direct":
-                    # 硬件按键优先模式
-                    if vk.type_ascii_direct(char):
-                        pass
-                    else:
-                        self._type_char_via_paste(char, vk, stop_event)
+                if self.mode == "hardware":
+                    # 纯外置硬件键盘击键模式：
+                    # 彻底移除剪贴板粘贴操作，避免任何网页触发 paste 检测！
+                    vk.type_char_hardware(char, commit_key=self.hex_commit)
                 else:
-                    # smart 智能模式（默认）
+                    # paste 兼容模式
                     if char == "\t":
                         vk.press_tab()
                     else:
-                        # 汉字、英文、数字、中英文标点及换行符走单字粘贴注入
                         self._type_char_via_paste(char, vk, stop_event)
 
                 delay = self._calculate_delay(char)
                 self._sleep_with_interrupt(delay, stop_event)
 
         finally:
-            if self.restore_clipboard and original_clip:
-                # 无论正常结束还是被中止，立即恢复原始剪贴板
+            if self.mode == "paste" and self.restore_clipboard and original_clip:
                 time.sleep(0.02)
                 set_clipboard(original_clip)
                 pump_gtk_events(0.01)
@@ -122,7 +122,7 @@ class TypingEngine:
     def _type_char_via_paste(
         self, char: str, vk: VirtualKeyboard, stop_event: Optional[threading.Event] = None
     ) -> None:
-        """通过微剪贴板设置单字并触发粘贴。"""
+        """通过微剪贴板设置单字并触发粘贴（仅 paste 模式 fallback）。"""
         if stop_event and stop_event.is_set():
             raise EscInterruptException("打字被 ESC 键强制打断")
 

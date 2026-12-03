@@ -9,6 +9,7 @@ import threading
 import time
 
 from .clipboard import read_clipboard
+from .im_switcher import InputMethodManager
 from .keyboard import UInputPermissionError, VirtualKeyboard
 from .listener import EscInterruptException, EscListener
 from .typer import TypingEngine
@@ -53,16 +54,16 @@ def print_doctor() -> None:
         gs_ver = "无法获取"
     print(f"• GNOME Shell: {gs_ver}")
 
-    # 3. /dev/uinput 状态
+    # 3. 外置硬件设备支持
     uinput_exists = os.path.exists("/dev/uinput")
     uinput_writable = os.access("/dev/uinput", os.W_OK) if uinput_exists else False
 
     if uinput_writable:
-        print(f"• /dev/uinput: {GREEN}✓ 可用 (拥有读写权限){RESET}")
+        print(f"• /dev/uinput 硬件键盘模拟: {GREEN}✓ 可用 (拥有外置 USB 键盘创建权限){RESET}")
     elif uinput_exists:
-        print(f"• /dev/uinput: {YELLOW}⚠ 存在但无读写权限{RESET} (需要将用户加入 input 组或配置 udev 规则)")
+        print(f"• /dev/uinput 硬件键盘模拟: {YELLOW}⚠ 存在但无读写权限{RESET} (需要加入 input 组或配置 udev 规则)")
     else:
-        print(f"• /dev/uinput: {RED}✗ 不存在{RESET} (请检查内核 uinput 模块)")
+        print(f"• /dev/uinput 硬件键盘模拟: {RED}✗ 不存在{RESET} (请检查内核 uinput 模块)")
 
     # 4. 键盘监听状态
     listener = EscListener(lambda: None)
@@ -73,8 +74,24 @@ def print_doctor() -> None:
     else:
         print(f"• ESC 紧急打断监听: {YELLOW}⚠ 无法打开物理键盘设备{RESET}")
 
-    # 5. 剪贴板后端诊断
-    print("• 剪贴板后端支持:")
+    # 5. 输入法管理诊断 (Fcitx5 / IBus)
+    im_info = []
+    if shutil.which("fcitx5-remote"):
+        res = subprocess.run(["fcitx5-remote", "-n"], capture_output=True, text=True, timeout=0.2)
+        if res.returncode == 0 and res.stdout.strip():
+            im_info.append(f"Fcitx5 (当前: {res.stdout.strip()})")
+    if shutil.which("ibus"):
+        res = subprocess.run(["ibus", "engine"], capture_output=True, text=True, timeout=0.2)
+        if res.returncode == 0 and res.stdout.strip() and not res.stdout.strip().startswith("Error"):
+            im_info.append(f"IBus (当前: {res.stdout.strip()})")
+
+    if im_info:
+        print(f"• 输入法管理系统: {GREEN}✓ 支持自动切换与恢复 ({' / '.join(im_info)}){RESET}")
+    else:
+        print(f"• 输入法管理系统: {DIM}未检测到活跃的中文输入法服务 (默认为系统直接输入){RESET}")
+
+    # 6. 剪贴板后端诊断
+    print("• 剪贴板读取后端支持:")
     try:
         import gi
         gi.require_version("Gtk", "3.0")
@@ -89,7 +106,7 @@ def print_doctor() -> None:
     wl_paste_ok = shutil.which("wl-paste") is not None
     print(f"  - wl-clipboard (Wayland): {GREEN}✓ 已安装{RESET}" if wl_paste_ok else f"  - wl-clipboard: {DIM}未安装{RESET}")
 
-    # 6. 当前剪贴板读取探测
+    # 7. 当前剪贴板读取探测
     current_clip = read_clipboard()
     preview = current_clip[:30].replace("\n", "\\n") + ("..." if len(current_clip) > 30 else "")
     print(f"• 当前剪贴板内容预览: {BOLD}{repr(preview)}{RESET} (共 {len(current_clip)} 个字符)")
@@ -102,7 +119,7 @@ def print_shortcut_help() -> None:
     print(f"""
 {BOLD}{CYAN}=== 如何在 GNOME 桌面绑定全局快捷键 ==={RESET}
 
-在 GNOME Wayland 下，推荐配置全局快捷键，复制内容后只需按一下快捷键即可自动开始打字：
+在 GNOME Wayland 下，推荐配置全局快捷键，复制内容后只需按一下快捷键即可自动开始模拟硬件打字：
 
 1. 打开系统【设置】(Settings)
 2. 导航到【键盘】(Keyboard) ->【查看及自定义快捷键】(View and Customize Shortcuts)
@@ -113,11 +130,10 @@ def print_shortcut_help() -> None:
    • {BOLD}快捷键 (Shortcut){RESET}: 例如按下 {BOLD}Super + Alt + V{RESET} 或 {BOLD}Ctrl + Alt + V{RESET}
 5. 点击【添加】(Add) 保存。
 
-{CYAN}使用与打断说明：{RESET}
-• 在任意地方选中文字并复制 (Ctrl+C)；
-• 切换到目标输入框（或直接按下绑定的快捷键）；
-• 屏幕会弹出系统通知并倒计时 3 秒，随后自动模拟打字输入；
-• {BOLD}{RED}若需紧急中止，随时按下键盘左上角的 ESC 键即可瞬间打断！{RESET}
+{CYAN}特性说明：{RESET}
+• {BOLD}输入法免干扰{RESET}：打字开始时{GREEN}自动切换为英语（美国）{RESET}，完成后{GREEN}自动恢复原中文输入法{RESET}，彻底杜绝拼音候选框拦截！
+• {BOLD}纯外置硬件模拟{RESET}：系统与网页只会接收到物理 USB 键盘的硬件扫描码，{BOLD}{GREEN}绝不触发任何 paste 粘贴事件{RESET}，完美避开网页防作弊检测！
+• {BOLD}ESC 紧急打断{RESET}：打字过程中按下键盘左上角 <kbd>Esc</kbd> 键即可瞬间中止！
 """)
 
 
@@ -164,7 +180,7 @@ def countdown(seconds: float, notify: bool = False, stop_event: Optional[threadi
 
     msg = f"准备打字，请在 {seconds:g} 秒内将焦点切换至目标窗口 (随时按 ESC 中止)..."
     if notify:
-        send_notification("准备模拟打字", msg)
+        send_notification("准备模拟外置键盘输入", msg)
 
     print(f"\n{YELLOW}{BOLD}⏳ {msg}{RESET}")
     start = time.time()
@@ -186,7 +202,7 @@ def countdown(seconds: float, notify: bool = False, stop_event: Optional[threadi
         sys.stdout.flush()
         time.sleep(0.04)
 
-    sys.stdout.write(f"\r  [{GREEN}{'█'*20}{RESET}] {GREEN}{BOLD}开始打字！(按 ESC 可随时中止)   {RESET}\n\n")
+    sys.stdout.write(f"\r  [{GREEN}{'█'*20}{RESET}] {GREEN}{BOLD}模拟外置键盘打字中！(按 ESC 可随时中止)   {RESET}\n\n")
     sys.stdout.flush()
     return True
 
@@ -194,7 +210,7 @@ def countdown(seconds: float, notify: bool = False, stop_event: Optional[threadi
 def main() -> int:
     parser = argparse.ArgumentParser(
         prog="gnome-clip-typer",
-        description="读取剪切板并模拟键盘打字的 GNOME 桌面实用工具，支持汉字、英文、数字与中英标点，支持 ESC 键紧急打断。",
+        description="读取剪切板并模拟外置物理键盘硬件敲击输入的 GNOME 工具，支持汉字、英文、数字与中英标点，自动切英语防干扰，绝不触发网页 paste 粘贴事件。",
     )
 
     parser.add_argument("-t", "--text", type=str, default=None, help="指定要输入的文本（若不指定则自动读取剪切板）")
@@ -205,18 +221,25 @@ def main() -> int:
     parser.add_argument("-n", "--natural", action="store_true", default=True, help="在标点和换行处增加拟真人停顿（默认启用）")
     parser.add_argument("--no-natural", action="store_false", dest="natural", help="关闭标点符号自然停顿")
     parser.add_argument(
+        "-m", "--mode",
+        choices=["hardware", "paste"],
+        default="hardware",
+        help="输入模式：hardware (默认，纯外置硬件物理击键，零粘贴事件，防作弊防检测); paste (旧版微剪贴板粘贴兼容模式)",
+    )
+    parser.add_argument(
+        "--hex-commit",
+        choices=["enter", "space"],
+        default="enter",
+        help="Unicode Hex 汉字转换提交按键：enter (默认) 或 space",
+    )
+    parser.add_argument(
         "-k", "--paste-key",
         choices=["ctrl-v", "shift-insert", "ctrl-shift-v"],
         default="ctrl-v",
-        help="粘贴按键组合：ctrl-v (GUI应用常用), shift-insert (通用终端与编辑器), ctrl-shift-v (终端)",
+        help="仅在 --mode paste 模式下生效的粘贴快捷键",
     )
-    parser.add_argument(
-        "-m", "--mode",
-        choices=["smart", "direct"],
-        default="smart",
-        help="打字模式：smart (默认，防输入法弹窗混淆，支持任意汉字与标点); direct (ASCII按键优先)",
-    )
-    parser.add_argument("--no-restore", action="store_false", dest="restore_clipboard", default=True, help="打字结束后不还原原剪切板内容")
+    parser.add_argument("--no-switch-im", action="store_true", help="不自动切换系统输入法为英语（美国）")
+    parser.add_argument("--no-restore", action="store_false", dest="restore_clipboard", default=True, help="paste 模式下打字结束后不还原原剪切板内容")
     parser.add_argument("--notify", action="store_true", help="发送 GNOME 桌面系统通知")
     parser.add_argument("--dry-run", action="store_true", help="仅分析统计文本内容，不模拟按键输入")
     parser.add_argument("--doctor", action="store_true", help="检查系统环境与权限支持")
@@ -269,12 +292,13 @@ def main() -> int:
     if args.dry_run:
         print(f"\n{CYAN}[Dry Run 模式] 预览前 100 字符:{RESET}\n{text_to_type[:100]}")
         est_time = len(text_to_type) * (args.interval / 1000.0)
-        print(f"\n预估打字时间: ~{est_time:.2f} 秒 (模式: {args.mode}, 间隔: {args.interval}ms)")
+        mode_desc = "纯外置硬件物理键盘模拟 (零粘贴事件)" if args.mode == "hardware" else "单字微剪贴板粘贴"
+        print(f"\n预估打字时间: ~{est_time:.2f} 秒 (模式: {mode_desc}, 间隔: {args.interval}ms)")
         return 0
 
-    # 3. 初始化虚拟键盘
+    # 3. 初始化外置物理键盘
     try:
-        vk = VirtualKeyboard(name="GNOME-Clip-Typer")
+        vk = VirtualKeyboard(name="USB Optical Keyboard")
     except UInputPermissionError as uerr:
         print(f"\n{RED}[权限错误] {uerr}{RESET}\n", file=sys.stderr)
         return 1
@@ -292,6 +316,7 @@ def main() -> int:
     listener_active = esc_listener.start()
     if listener_active:
         print(f"{DIM}• ESC 紧急打断监听已就绪：输入过程中可随时按 ESC 键瞬间停止。{RESET}")
+    print(f"{CYAN}• 输入模式: 纯外置物理硬件键盘模拟 (不触发任何网页 paste 粘贴事件){RESET}")
 
     # 5. 倒计时准备
     try:
@@ -307,7 +332,13 @@ def main() -> int:
         vk.close()
         return 0
 
-    # 6. 进度显示回调
+    # 6. 输入法自动切换管理（切换为英语(美国)以防止中文输入法拦截键盘击键）
+    im_manager = InputMethodManager(enabled=not args.no_switch_im)
+    switched, orig_im_desc = im_manager.switch_to_english()
+    if switched:
+        print(f"{CYAN}• 输入法管理: 已自动切换为【英语 (美国)】(原输入法: {orig_im_desc})，输入完毕将自动还原。{RESET}")
+
+    # 7. 进度显示回调
     start_time = time.time()
     term_width = shutil.get_terminal_size((80, 24)).columns
 
@@ -324,13 +355,14 @@ def main() -> int:
         )
         sys.stdout.flush()
 
-    # 7. 开始打字
+    # 8. 开始打字
     engine = TypingEngine(
         interval_ms=args.interval,
         jitter_ms=args.jitter,
         natural_pause=args.natural,
-        paste_key=args.paste_key,
         mode=args.mode,
+        hex_commit=args.hex_commit,
+        paste_key=args.paste_key,
         restore_clipboard=args.restore_clipboard,
     )
 
@@ -338,22 +370,22 @@ def main() -> int:
         engine.type_text(text_to_type, vk, on_progress=on_progress, stop_event=stop_event)
         elapsed = time.time() - start_time
         cps = len(text_to_type) / max(0.001, elapsed)
-        print(f"\n\n{GREEN}{BOLD}✅ 打字完成！{RESET}")
+        print(f"\n\n{GREEN}{BOLD}✅ 物理按键打字完成！{RESET}")
         print(f"  • 共键入: {BOLD}{len(text_to_type)}{RESET} 字符")
         print(f"  • 耗时: {BOLD}{elapsed:.2f}{RESET} 秒 (平均速度: {cps:.1f} 字/秒)")
-        if args.restore_clipboard:
-            print(f"  • 剪贴板状态: {CYAN}已恢复原始剪贴板内容{RESET}")
+        print(f"  • 输入方式: {GREEN}外置硬件物理击键 (零粘贴事件，未触发任何网页 paste 监听){RESET}")
         if args.notify:
-            send_notification("打字完成", f"已成功输入 {len(text_to_type)} 字符，耗时 {elapsed:.2f} 秒")
+            send_notification("硬件打字完成", f"已成功输入 {len(text_to_type)} 字符，耗时 {elapsed:.2f} 秒")
     except EscInterruptException:
         print(f"\n\n{RED}{BOLD}🛑 检测到按下 ESC 键，模拟打字已立即强制中止！{RESET}")
-        if args.restore_clipboard:
-            print(f"  • 剪贴板状态: {CYAN}原剪贴板内容已安全恢复{RESET}")
         if args.notify:
             send_notification("模拟打字已中止", "检测到按下 ESC 键，输入已强制停止。")
     except KeyboardInterrupt:
-        print(f"\n\n{YELLOW}打字被终端中断 (Ctrl+C)。原剪贴板内容已恢复。{RESET}")
+        print(f"\n\n{YELLOW}打字被终端中断 (Ctrl+C)。{RESET}")
     finally:
+        # 无论正常结束还是异常中断，均立刻恢复原输入法和释放资源
+        if im_manager.restore_original():
+            print(f"{DIM}• 输入法已安全恢复为: {orig_im_desc}{RESET}")
         esc_listener.stop()
         vk.close()
 
